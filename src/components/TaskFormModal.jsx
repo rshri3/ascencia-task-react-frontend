@@ -1,0 +1,253 @@
+import { useEffect, useState } from 'react';
+import { projectsApi, tasksApi, usersApi } from '../api/endpoints';
+import { useToast } from '../context/ToastContext';
+import {
+  extractErrorMessage,
+  extractValidationErrors,
+  toDatetimeLocalValue,
+} from '../utils/format';
+import { Modal } from './Modal';
+
+export function TaskFormModal({
+  open,
+  onClose,
+  task = null,
+  defaultProjectId = '',
+  onSaved,
+}) {
+  const { addToast } = useToast();
+  const isEditing = Boolean(task);
+
+  const [projects, setProjects] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [loadingOptions, setLoadingOptions] = useState(false);
+
+  const [form, setForm] = useState({
+    project_id: '',
+    assigned_to: '',
+    title: '',
+    description: '',
+    priority: 'MEDIUM',
+    due_date: '',
+  });
+  const [errors, setErrors] = useState({});
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+
+    let cancelled = false;
+    setLoadingOptions(true);
+    Promise.all([
+      projectsApi.list({ per_page: 100 }),
+      usersApi.list({ per_page: 100, is_active: true }),
+    ])
+      .then(([projRes, userRes]) => {
+        if (cancelled) return;
+        setProjects(projRes.data.data || []);
+        setUsers(userRes.data.data || []);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          addToast('Failed to load projects or users.', 'error');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingOptions(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, addToast]);
+
+  useEffect(() => {
+    if (!open) return;
+    setErrors({});
+    if (task) {
+      setForm({
+        project_id: String(task.project_id || ''),
+        assigned_to: String(task.assigned_to || ''),
+        title: task.title || '',
+        description: task.description || '',
+        priority: task.priority || 'MEDIUM',
+        due_date: toDatetimeLocalValue(task.due_date),
+      });
+    } else {
+      setForm({
+        project_id: defaultProjectId ? String(defaultProjectId) : '',
+        assigned_to: '',
+        title: '',
+        description: '',
+        priority: 'MEDIUM',
+        due_date: '',
+      });
+    }
+  }, [open, task, defaultProjectId]);
+
+  const validateClient = () => {
+    const next = {};
+    if (!form.project_id) next.project_id = ['Please select a project.'];
+    if (!form.assigned_to) next.assigned_to = ['Please assign a user.'];
+    if (!form.title.trim()) next.title = ['Task title is required.'];
+    if (!form.priority) next.priority = ['Priority is required.'];
+    if (!form.due_date) next.due_date = ['Due date and time are required.'];
+    setErrors(next);
+    return Object.keys(next).length === 0;
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!validateClient()) return;
+
+    setSubmitting(true);
+    try {
+      const payload = {
+        ...form,
+        project_id: Number(form.project_id),
+        assigned_to: Number(form.assigned_to),
+        due_date: new Date(form.due_date).toISOString(),
+      };
+      const response = isEditing
+        ? await tasksApi.update(task.id, payload)
+        : await tasksApi.create(payload);
+
+      addToast(
+        isEditing ? 'Task updated successfully.' : 'Task created and assigned.',
+        'success'
+      );
+      onSaved(response.data.data);
+      onClose();
+    } catch (err) {
+      const validation = extractValidationErrors(err);
+      if (Object.keys(validation).length > 0) {
+        setErrors(validation);
+      } else {
+        addToast(extractErrorMessage(err, 'Unable to save task.'), 'error');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title={isEditing ? 'Edit Task' : 'Create New Task'}>
+      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+        <div>
+          <label className="block text-sm font-medium text-slate-700">Project *</label>
+          <select
+            value={form.project_id}
+            disabled={loadingOptions}
+            onChange={(e) => setForm({ ...form, project_id: e.target.value })}
+            className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+          >
+            <option value="">Select a project...</option>
+            {projects.map((proj) => (
+              <option key={proj.id} value={proj.id}>
+                {proj.name} ({proj.status})
+              </option>
+            ))}
+          </select>
+          {errors.project_id && (
+            <p className="mt-1 text-xs text-rose-600">{errors.project_id[0]}</p>
+          )}
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-slate-700">Task Title *</label>
+          <input
+            type="text"
+            value={form.title}
+            onChange={(e) => setForm({ ...form, title: e.target.value })}
+            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            placeholder="e.g. Implement role guard on project routes"
+          />
+          {errors.title && <p className="mt-1 text-xs text-rose-600">{errors.title[0]}</p>}
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-slate-700">Description</label>
+          <textarea
+            rows={3}
+            value={form.description}
+            onChange={(e) => setForm({ ...form, description: e.target.value })}
+            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            placeholder="Describe acceptance criteria and deliverables..."
+          />
+          {errors.description && (
+            <p className="mt-1 text-xs text-rose-600">{errors.description[0]}</p>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="block text-sm font-medium text-slate-700">Assign User *</label>
+            <select
+              value={form.assigned_to}
+              disabled={loadingOptions}
+              onChange={(e) => setForm({ ...form, assigned_to: e.target.value })}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            >
+              <option value="">Select assignee...</option>
+              {users.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name} ({u.role})
+                </option>
+              ))}
+            </select>
+            {errors.assigned_to && (
+              <p className="mt-1 text-xs text-rose-600">{errors.assigned_to[0]}</p>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-slate-700">Priority *</label>
+            <select
+              value={form.priority}
+              onChange={(e) => setForm({ ...form, priority: e.target.value })}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            >
+              <option value="LOW">Low</option>
+              <option value="MEDIUM">Medium</option>
+              <option value="HIGH">High</option>
+              <option value="URGENT">Urgent</option>
+            </select>
+            {errors.priority && (
+              <p className="mt-1 text-xs text-rose-600">{errors.priority[0]}</p>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-slate-700">Due Date &amp; Time *</label>
+          <input
+            type="datetime-local"
+            value={form.due_date}
+            onChange={(e) => setForm({ ...form, due_date: e.target.value })}
+            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+          />
+          {errors.due_date && (
+            <p className="mt-1 text-xs text-rose-600">{errors.due_date[0]}</p>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={submitting || loadingOptions}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {submitting ? 'Saving...' : isEditing ? 'Update Task' : 'Create Task'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
